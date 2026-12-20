@@ -1,5 +1,5 @@
 #!/bin/sh
-# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.0.6)
+# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.0.7)
 # Location on Kindle: /mnt/us/dashboard/dashboard.sh
 #
 # UI isolation (KOReader 2026 pattern on FW >= 5.12.4):
@@ -61,8 +61,9 @@ enter_dashboard_ui() {
   sleep 1
 
   # Disable pillow (blocks swipe-down quick actions drawer, statusbar & clock redraws)
+  # Do NOT stop the statusbar upstart job — KOReader only disables pillow + pauses awesome
+  # so the top bar layout geometry restores cleanly on exit.
   lipc-set-prop com.lab126.pillow disableEnablePillow disable >/dev/null 2>&1 || true
-  stop statusbar >/dev/null 2>&1 || true
   sleep 1
 
   # Pause awesome WM (KOReader pattern on FW >= 5.12.4; prevents all window redraws)
@@ -73,12 +74,15 @@ exit_dashboard_ui() {
   log "Restoring Kindle UI (resume awesome + enable pillow + booklet.home)..."
   rm -f "$PID_FILE"
   killall -CONT awesome >/dev/null 2>&1 || true
+  sleep 1
   lipc-set-prop com.lab126.pillow disableEnablePillow enable >/dev/null 2>&1 || true
+  start statusbar >/dev/null 2>&1 || true
+  sleep 1
+  lipc-set-prop com.lab126.pillow interrogatePillow '{"pillowId": "default_status_bar", "function": "nativeBridge.showMe();"}' >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
   lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.appmgrd start "app://com.lab126.booklet.home" >/dev/null 2>&1 || true
-  start statusbar >/dev/null 2>&1 || true
   sleep 1
   /usr/bin/xrefresh -d :0.0 >/dev/null 2>&1 || true
 }
@@ -357,7 +361,7 @@ case "${1:-once}" in
     echo $$ > "$PID_FILE"
     trap exit_dashboard_ui EXIT INT TERM
 
-    log "Starting dashboard loop v1.0.6 (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
+    log "Starting dashboard loop v1.0.7 (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
     enter_dashboard_ui
 
     while [ ! -f "$STOP_FILE" ]; do
