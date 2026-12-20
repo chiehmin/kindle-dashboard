@@ -35,6 +35,25 @@ NIGHT_START="${NIGHT_START:-2330}"
 NIGHT_END="${NIGHT_END:-0630}"
 MODE="${MODE:-deepsleep}"
 
+stop_kindle_ui() {
+  log "Stopping Kindle UI services for exclusive framebuffer control..."
+  lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+  lipc-set-prop com.lab126.powerd flIntensity 0 >/dev/null 2>&1 || true
+  for svc in lab126_gui framework statusbar pillow; do
+    initctl stop "$svc" >/dev/null 2>&1 || stop "$svc" >/dev/null 2>&1 || true
+  done
+  sleep 2
+}
+
+start_kindle_ui() {
+  log "Restoring Kindle UI services..."
+  lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
+  lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1 || true
+  for svc in framework lab126_gui statusbar; do
+    initctl start "$svc" >/dev/null 2>&1 || start "$svc" >/dev/null 2>&1 || true
+  done
+}
+
 get_battery() {
   if command -v gasgauge-info >/dev/null 2>&1; then
     BAT="$(gasgauge-info -s 2>/dev/null | tr -dc '0-9')"
@@ -55,8 +74,10 @@ get_battery() {
 ensure_wifi() {
   lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1 || true
   i=0
-  while [ "$i" -lt 25 ]; do
+  while [ "$i" -lt 30 ]; do
     if ip route 2>/dev/null | grep -q '^default'; then
+      # Give DNS / DHCP a brief moment to settle after wake
+      sleep 2
       return 0
     fi
     sleep 1
@@ -93,10 +114,17 @@ build_url() {
   echo "$URL"
 }
 
+draw_image() {
+  # Full flashing clear + full flashing draw eliminates all e-ink ghosting
+  "$FBINK" -c -f >/dev/null 2>&1 || true
+  sleep 1
+  "$FBINK" -c -f -g "file=${IMG_FILE},w=1072,h=1448" >/dev/null 2>&1
+}
+
 render_once() {
   log "Waking Wi-Fi..."
   if ! ensure_wifi; then
-    log "ERROR: Wi-Fi did not connect within 25s"
+    log "ERROR: Wi-Fi did not connect within 30s"
     return 1
   fi
 
@@ -104,7 +132,7 @@ render_once() {
   log "Fetching dashboard PNG..."
   if curl -fsSL --connect-timeout 15 --max-time 30 "$URL" -o "${IMG_FILE}.new"; then
     mv "${IMG_FILE}.new" "$IMG_FILE"
-    "$FBINK" -c -f -g "file=${IMG_FILE},w=1072,h=1448" >/dev/null 2>&1
+    draw_image
     log "Rendered OK (bat=$(get_battery)%)"
     return 0
   else
@@ -115,14 +143,12 @@ render_once() {
 }
 
 compute_sleep_seconds() {
-  # Check if current local HHMM is inside quiet hours (overnight)
   HHMM="$(date '+%H%M' | sed 's/^0*//')"
   [ -z "$HHMM" ] && HHMM=0
   NS="$(echo "$NIGHT_START" | sed 's/^0*//')"
   NE="$(echo "$NIGHT_END" | sed 's/^0*//')"
 
   if [ "$HHMM" -ge "$NS" ] || [ "$HHMM" -lt "$NE" ]; then
-    # Calculate seconds until NIGHT_END
     NOW_H="$(date '+%H' | sed 's/^0*//')"; [ -z "$NOW_H" ] && NOW_H=0
     NOW_M="$(date '+%M' | sed 's/^0*//')"; [ -z "$NOW_M" ] && NOW_M=0
     END_H=$((NE / 100))
@@ -139,20 +165,57 @@ compute_sleep_seconds() {
   fi
 }
 
+find_wake_rtc() {
+  for r in rtc1 rtc0; do
+    if [ -w "/sys/class/rtc/${r}/wakealarm" ] && [ -e "/dev/${r}" ]; then
+      echo "$r"
+      return
+    fi
+  done
+  echo ""
+}
+
+suspend_for() {
+  SECS="$1"
+  RTC_NAME="$(find_wake_rtc)"
+  if [ "$MODE" = "deepsleep" ] && [ -n "$RTC_NAME" ]; then
+    disable_wifi
+    sync
+    sleep 3
+    log "Entering hardware deep sleep via /dev/${RTC_NAME} for ${SECS}s"
+    BEFORE="$(date +%s)"
+    if command -v rtcwake >/dev/null 2>&1; then
+      rtcwake -d "/dev/${RTC_NAME}" -m no -s "$SECS" >/dev/null 2>&1 || true
+    else
+      echo 0 > "/sys/class/rtc/${RTC_NAME}/wakealarm" 2>/dev/null || true
+      echo $((BEFORE + SECS)) > "/sys/class/rtc/${RTC_NAME}/wakealarm" 2>/dev/null || true
+    fi
+    echo mem > /sys/power/state 2>/dev/null || true
+    AFTER="$(date +%s)"
+    ELAPSED=$((AFTER - BEFORE))
+    log "Woke up after ${ELAPSED}s"
+    # If USB power or kernel blocked mem suspend (returned < 5s), avoid busy loop
+    if [ "$ELAPSED" -lt 5 ]; then
+      log "Suspend blocked (likely USB power); falling back to sleep ${SECS}s"
+      sleep "$SECS"
+    else
+      sleep 3
+    fi
+  else
+    log "Sleeping ${SECS}s (mode=${MODE})"
+    sleep "$SECS"
+  fi
+}
+
 cleanup() {
   log "Exiting dashboard mode"
   rm -f "$PID_FILE"
-  start statusbar >/dev/null 2>&1 || true
-  lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
-  lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1 || true
-  /usr/bin/xrefresh -d :0.0 >/dev/null 2>&1 || true
+  start_kindle_ui
 }
 
 case "${1:-once}" in
   once|--once)
-    stop statusbar >/dev/null 2>&1 || true
-    lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
-    lipc-set-prop com.lab126.powerd flIntensity 0 >/dev/null 2>&1 || true
+    stop_kindle_ui
     render_once
     ;;
 
@@ -173,25 +236,13 @@ case "${1:-once}" in
     echo $$ > "$PID_FILE"
     trap cleanup EXIT INT TERM
 
-    log "Starting dashboard loop (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
-    stop statusbar >/dev/null 2>&1 || true
-    lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
-    lipc-set-prop com.lab126.powerd flIntensity 0 >/dev/null 2>&1 || true
+    log "Starting dedicated dashboard loop (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
+    stop_kindle_ui
 
     while [ ! -f "$STOP_FILE" ]; do
       render_once || true
       SLEEP_SECS="$(compute_sleep_seconds)"
-      log "Sleeping ${SLEEP_SECS}s (mode=${MODE})"
-
-      if [ "$MODE" = "deepsleep" ] && command -v rtcwake >/dev/null 2>&1; then
-        disable_wifi
-        sleep 2
-        # Hardware deep sleep; wakes via RTC alarm or power button
-        rtcwake -m mem -s "$SLEEP_SECS" >/dev/null 2>&1 || sleep "$SLEEP_SECS"
-        sleep 3
-      else
-        sleep "$SLEEP_SECS"
-      fi
+      suspend_for "$SLEEP_SECS"
     done
     ;;
 esac
