@@ -4,8 +4,8 @@ Auto-updating `1072×1448` (300 PPI) monochrome E-Ink weather, rain probability,
 
 ## Live Preview & PNG Endpoint (GitHub Pages)
 
-- **Web Preview**: `https://chiehmin.github.io/kindle-dashboard/`
-- **Kindle Direct PNG (`1072×1448`)**: `https://chiehmin.github.io/kindle-dashboard/dashboard.png`
+- **Web Preview**: `https://cmwang.dev/kindle-dashboard/`
+- **Kindle Direct PNG (`1072×1448`)**: `https://cmwang.dev/kindle-dashboard/dashboard.png`
 - Automatically refreshed every **30 minutes** during Taiwan daytime (`06:00–23:30 UTC+8`) via GitHub Actions (`.github/workflows/deploy.yml`).
 
 ## Customize Location
