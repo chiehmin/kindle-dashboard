@@ -35,7 +35,11 @@ jobs:
 
       - name: Render 1072x1448 E-Ink Dashboard PNG
         env:
-          CITY_NAME: ${{ vars.CITY_NAME || '新北市' }}
+          CWA_API_KEY: ${{ secrets.CWA_API_KEY }}
+          CWA_COUNTY: ${{ vars.CWA_COUNTY || '新北市' }}
+          CWA_TOWN: ${{ vars.CWA_TOWN || '板橋區' }}
+          CWA_STATION_ID: ${{ vars.CWA_STATION_ID || '' }}
+          CITY_NAME: ${{ vars.CITY_NAME || '' }}
           LATITUDE: ${{ vars.LATITUDE || '25.0120' }}
           LONGITUDE: ${{ vars.LONGITUDE || '121.4657' }}
           TIMEZONE: ${{ vars.TIMEZONE || 'Asia/Taipei' }}

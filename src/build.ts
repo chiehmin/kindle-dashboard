@@ -9,7 +9,11 @@ import { fetchWeatherDashboard } from "./weather";
 const require = createRequire(import.meta.url);
 
 async function main() {
-  const city = process.env.CITY_NAME || "新北市";
+  const cwaCounty = process.env.CWA_COUNTY || "新北市";
+  const cwaTown = process.env.CWA_TOWN || "板橋區";
+  const cwaStationId = process.env.CWA_STATION_ID || undefined;
+  const cwaApiKey = process.env.CWA_API_KEY || undefined;
+  const city = process.env.CITY_NAME || (cwaApiKey ? `${cwaCounty} ${cwaTown}` : cwaCounty);
   const latitude = Number(process.env.LATITUDE || "25.0120");
   const longitude = Number(process.env.LONGITUDE || "121.4657");
   const timeZone = process.env.TIMEZONE || "Asia/Taipei";
@@ -19,7 +23,16 @@ async function main() {
   const wasmPath = require.resolve("@resvg/resvg-wasm/index_bg.wasm");
   const [wasmBytes, weatherData] = await Promise.all([
     readFile(wasmPath),
-    fetchWeatherDashboard({ city, latitude, longitude, timeZone }),
+    fetchWeatherDashboard({
+      city,
+      latitude,
+      longitude,
+      timeZone,
+      cwaApiKey,
+      cwaCounty,
+      cwaTown,
+      cwaStationId,
+    }),
   ]);
 
   const svg = renderDashboardSvg(weatherData, { batteryPercent: null });

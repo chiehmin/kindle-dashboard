@@ -1,6 +1,11 @@
 #!/bin/sh
 # Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client
 # Location on Kindle: /mnt/us/dashboard/dashboard.sh
+#
+# UX Controls while in Auto Loop mode:
+#   - Every 2h (RTC alarm): wakes automatically, fetches latest PNG, redraws, sleeps.
+#   - Short-press Power once while sleeping: wakes -> 4s prompt -> refreshes weather immediately.
+#   - Press Power again during 4s prompt (or plug in USB): exits cleanly back to Kindle Home in <1s (NO reboot needed!).
 
 set -u
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/var/local/kmc/bin:/mnt/us/libkh/bin:${PATH:-}"
@@ -17,7 +22,6 @@ log() {
   printf "[%s] %s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"
 }
 
-# Rotate log if > 200 KB
 if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 204800 ]; then
   tail -n 200 "$LOG_FILE" > "${LOG_FILE}.tmp" && mv "${LOG_FILE}.tmp" "$LOG_FILE"
 fi
@@ -35,23 +39,32 @@ NIGHT_START="${NIGHT_START:-2230}"
 NIGHT_END="${NIGHT_END:-0615}"
 MODE="${MODE:-deepsleep}"
 
-stop_kindle_ui() {
-  log "Stopping Kindle UI services for exclusive framebuffer control..."
+enter_dashboard_ui() {
+  log "Parking Kindle Home behind blank webview..."
+  stop statusbar >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.powerd flIntensity 0 >/dev/null 2>&1 || true
-  for svc in lab126_gui framework statusbar pillow; do
-    initctl stop "$svc" >/dev/null 2>&1 || stop "$svc" >/dev/null 2>&1 || true
+  # Open static blank webview so Kindle Home/Store UI never redraws over /dev/fb0
+  lipc-set-prop com.lab126.appmgrd start "app://com.lab126.webview/?url=about:blank" >/dev/null 2>&1 || true
+  i=0
+  while [ "$i" -lt 10 ]; do
+    [ "$(lipc-get-prop com.lab126.appmgrd activeApp 2>/dev/null)" = "com.lab126.webview" ] && break
+    sleep 1
+    i=$((i + 1))
   done
   sleep 2
 }
 
-start_kindle_ui() {
-  log "Restoring Kindle UI services..."
+exit_dashboard_ui() {
+  log "Restoring Kindle Home Screen..."
+  rm -f "$PID_FILE"
   lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1 || true
-  for svc in framework lab126_gui statusbar; do
-    initctl start "$svc" >/dev/null 2>&1 || start "$svc" >/dev/null 2>&1 || true
-  done
+  lipc-set-prop com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+  lipc-set-prop com.lab126.appmgrd start "app://com.lab126.booklet.home" >/dev/null 2>&1 || true
+  start statusbar >/dev/null 2>&1 || true
+  sleep 1
+  /usr/bin/xrefresh -d :0.0 >/dev/null 2>&1 || true
 }
 
 get_battery() {
@@ -87,10 +100,6 @@ ensure_wifi() {
   return 1
 }
 
-disable_wifi() {
-  lipc-set-prop com.lab126.cmd wirelessEnable 0 >/dev/null 2>&1 || true
-}
-
 build_url() {
   BAT="$(get_battery)"
   TS="$(date +%s)"
@@ -116,7 +125,6 @@ build_url() {
 }
 
 draw_image() {
-  # Full flashing clear + full flashing draw eliminates all e-ink ghosting
   "$FBINK" -c -f >/dev/null 2>&1 || true
   sleep 1
   "$FBINK" -c -f -g "file=${IMG_FILE},w=1072,h=1448" >/dev/null 2>&1
@@ -125,7 +133,7 @@ draw_image() {
 render_once() {
   log "Waking Wi-Fi..."
   if ! ensure_wifi; then
-    log "ERROR: Wi-Fi did not connect within 30s"
+    log "ERROR: Wi-Fi did not connect within 45s"
     return 1
   fi
 
@@ -166,16 +174,44 @@ compute_sleep_seconds() {
   fi
 }
 
-find_wake_rtc() {
-  for r in rtc1 rtc0; do
-    if [ -w "/sys/class/rtc/${r}/wakealarm" ] && [ -e "/dev/${r}" ]; then
-      echo "$r"
-      return
+# Wait 4s on manual wake: press Power again (or plug USB) => return 0 (exit to Home); otherwise return 1 (refresh now)
+check_exit_gesture() {
+  EVT_FLAG="/tmp/kdash_exit_evt"
+  rm -f "$EVT_FLAG"
+  "$FBINK" -y -2 -m -h "Power again = Home | Wait 4s = Refresh" >/dev/null 2>&1 || true
+
+  (
+    lipc-wait-event -m com.lab126.powerd "*" 2>/dev/null | while read -r line; do
+      case "$line" in
+        goingToScreenSaver*|usbConfigured*)
+          touch "$EVT_FLAG"
+          break
+          ;;
+      esac
+    done
+  ) &
+  WATCH_PID=$!
+
+  i=0
+  while [ "$i" -lt 4 ]; do
+    if [ -f "$EVT_FLAG" ] || [ -f "$STOP_FILE" ]; then
+      break
     fi
+    sleep 1
+    i=$((i + 1))
   done
-  echo ""
+
+  kill "$WATCH_PID" 2>/dev/null || true
+  killall lipc-wait-event 2>/dev/null || true
+
+  if [ -f "$EVT_FLAG" ] || [ -f "$STOP_FILE" ]; then
+    rm -f "$EVT_FLAG"
+    return 0
+  fi
+  return 1
 }
 
+# Returns 0 to continue loop, 1 to exit to Kindle Home
 suspend_for() {
   SECS="$1"
   if [ "$MODE" = "deepsleep" ] && command -v rtcwake >/dev/null 2>&1; then
@@ -186,29 +222,72 @@ suspend_for() {
     rtcwake -m mem -s "$SECS" >/dev/null 2>&1 || true
     AFTER="$(date +%s)"
     ELAPSED=$((AFTER - BEFORE))
-    log "Woke up after ${ELAPSED}s"
-    # If USB power or kernel blocked mem suspend (returned < 5s), avoid busy loop
+    log "Woke up after ${ELAPSED}s (target=${SECS}s)"
+
+    # If USB power blocked mem suspend (<5s), fall back to interruptible sleep listening for Power/USB
     if [ "$ELAPSED" -lt 5 ]; then
-      log "Suspend blocked (likely USB power); falling back to sleep ${SECS}s"
-      sleep "$SECS"
-    else
-      sleep 3
+      log "Suspend blocked (likely USB power); sleeping ${SECS}s with Power-button watch"
+      EVT_FLAG="/tmp/kdash_exit_evt"
+      rm -f "$EVT_FLAG"
+      (
+        lipc-wait-event -m com.lab126.powerd "*" 2>/dev/null | while read -r line; do
+          case "$line" in
+            goingToScreenSaver*)
+              touch "$EVT_FLAG"
+              break
+              ;;
+          esac
+        done
+      ) &
+      WATCH_PID=$!
+      WAITED=0
+      while [ "$WAITED" -lt "$SECS" ]; do
+        if [ -f "$EVT_FLAG" ] || [ -f "$STOP_FILE" ]; then
+          kill "$WATCH_PID" 2>/dev/null || true
+          killall lipc-wait-event 2>/dev/null || true
+          if [ -f "$STOP_FILE" ]; then
+            return 1
+          fi
+          rm -f "$EVT_FLAG"
+          lipc-set-prop com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+          sleep 1
+          if check_exit_gesture; then
+            return 1
+          fi
+          return 0
+        fi
+        sleep 2
+        WAITED=$((WAITED + 2))
+      done
+      kill "$WATCH_PID" 2>/dev/null || true
+      killall lipc-wait-event 2>/dev/null || true
+      return 0
     fi
+
+    # Woke up early (manual Power press!) vs scheduled RTC alarm
+    if [ "$ELAPSED" -lt $((SECS - 15)) ]; then
+      log "Manual wake detected (${ELAPSED}s < ${SECS}s)"
+      sleep 1
+      if check_exit_gesture; then
+        log "Exit gesture confirmed -> returning to Kindle Home"
+        return 1
+      fi
+      log "No second press -> performing manual refresh"
+      return 0
+    fi
+
+    sleep 3
+    return 0
   else
     log "Sleeping ${SECS}s (mode=${MODE})"
     sleep "$SECS"
+    return 0
   fi
-}
-
-cleanup() {
-  log "Exiting dashboard mode"
-  rm -f "$PID_FILE"
-  start_kindle_ui
 }
 
 case "${1:-once}" in
   once|--once)
-    stop_kindle_ui
+    enter_dashboard_ui
     render_once
     ;;
 
@@ -218,7 +297,7 @@ case "${1:-once}" in
       OLD_PID="$(cat "$PID_FILE")"
       kill "$OLD_PID" 2>/dev/null || true
     fi
-    cleanup
+    exit_dashboard_ui
     ;;
 
   loop|--loop)
@@ -227,15 +306,17 @@ case "${1:-once}" in
       kill "$(cat "$PID_FILE")" 2>/dev/null || true
     fi
     echo $$ > "$PID_FILE"
-    trap cleanup EXIT INT TERM
+    trap exit_dashboard_ui EXIT INT TERM
 
-    log "Starting dedicated dashboard loop (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
-    stop_kindle_ui
+    log "Starting dashboard loop v1.0.4 (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
+    enter_dashboard_ui
 
     while [ ! -f "$STOP_FILE" ]; do
       render_once || true
       SLEEP_SECS="$(compute_sleep_seconds)"
-      suspend_for "$SLEEP_SECS"
+      if ! suspend_for "$SLEEP_SECS"; then
+        break
+      fi
     done
     ;;
 esac

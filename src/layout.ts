@@ -40,7 +40,8 @@ function renderHourlyChart(data: WeatherDashboardData): string {
   const spanT = Math.max(4, maxT - minT);
 
   const stepX = plotW / Math.max(1, pts.length - 1);
-  const barW = Math.max(18, Math.floor(stepX * 0.54));
+  const dense = pts.length > 10;
+  const barW = dense ? Math.max(18, Math.floor(stepX * 0.54)) : Math.min(54, Math.floor(stepX * 0.46));
 
   // Split chart vertically so rain bars (bottom 52%) and temp curve (upper 48%) never collide
   const rainMaxH = Math.round(chartH * 0.48);
@@ -65,10 +66,11 @@ function renderHourlyChart(data: WeatherDashboardData): string {
       const bx = (cx - barW / 2).toFixed(1);
       const by = (chartBottom - barH).toFixed(1);
       const fill = p.rainProb >= 60 ? "#8C8C8C" : p.rainProb >= 30 ? "#BDBDBD" : "#DCDCDC";
-      const showRainLabel =
-        p.rainProb >= 20 && (i === 0 || i === pts.length - 1 || i % 3 === 0 || (p.rainProb >= 60 && i % 2 === 0));
+      const showRainLabel = dense
+        ? p.rainProb >= 20 && (i === 0 || i === pts.length - 1 || i % 3 === 0 || (p.rainProb >= 60 && i % 2 === 0))
+        : p.rainProb > 0;
       const label = showRainLabel
-        ? `<text x="${cx.toFixed(1)}" y="${(chartBottom - barH - 6).toFixed(1)}" text-anchor="middle" font-family="${FONT}" font-size="17" font-weight="700" fill="#333333">${p.rainProb}%</text>`
+        ? `<text x="${cx.toFixed(1)}" y="${(chartBottom - barH - 6).toFixed(1)}" text-anchor="middle" font-family="${FONT}" font-size="${dense ? 17 : 19}" font-weight="700" fill="#333333">${p.rainProb}%</text>`
         : "";
       return (
         `<rect x="${bx}" y="${by}" width="${barW}" height="${barH}" rx="3" fill="${fill}"/>` +
@@ -90,8 +92,8 @@ function renderHourlyChart(data: WeatherDashboardData): string {
 
   const dotsAndLabels = coords
     .map(({ cx, cy, p, i }) => {
-      const showTempLabel = i === 0 || i === pts.length - 1 || i % 3 === 0;
-      const showTimeLabel = i === 0 || i === pts.length - 1 || (i % 3 === 0 && i < pts.length - 2);
+      const showTempLabel = !dense || i === 0 || i === pts.length - 1 || i % 3 === 0;
+      const showTimeLabel = !dense || i === 0 || i === pts.length - 1 || (i % 3 === 0 && i < pts.length - 2);
       const dot = showTempLabel
         ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="6" fill="#fff" stroke="#000" stroke-width="3.5"/>`
         : `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3" fill="#000"/>`;
@@ -107,7 +109,7 @@ function renderHourlyChart(data: WeatherDashboardData): string {
 
   return `
     <g>
-      <text x="${x0}" y="556" font-family="${FONT}" font-size="26" font-weight="700" fill="#000">未來 18 小時降雨機率與氣溫</text>
+      <text x="${x0}" y="556" font-family="${FONT}" font-size="26" font-weight="700" fill="#000">${esc(data.chartTitle)}</text>
       <g transform="translate(${x0 + w - 290}, 536)">
         <line x1="0" y1="12" x2="26" y2="12" stroke="#000" stroke-width="4"/>
         <circle cx="13" cy="12" r="4.5" fill="#fff" stroke="#000" stroke-width="2.5"/>
@@ -306,7 +308,7 @@ export function renderDashboardSvg(
 
   <!-- FOOTER -->
   <line x1="${x0}" y1="1380" x2="${x0 + w}" y2="1380" stroke="#000" stroke-width="2"/>
-  <text x="${x0}" y="1411" font-family="${FONT}" font-size="20" font-weight="400" fill="#444">Open-Meteo · 台灣即時氣象與空氣品質</text>
+  <text x="${x0}" y="1411" font-family="${FONT}" font-size="20" font-weight="400" fill="#444">${esc(data.sourceLabel)}</text>
   ${batterySection}
 </svg>`;
 }
