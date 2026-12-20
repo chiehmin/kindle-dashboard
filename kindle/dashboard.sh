@@ -1,11 +1,13 @@
 #!/bin/sh
-# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.0.8)
+# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.0.9)
 # Location on Kindle: /mnt/us/dashboard/dashboard.sh
 #
-# Dead-simple, 100% deterministic UX:
-#   - Leave untouched: wakes every 2h via hardware RTC, draws latest CWA PNG, sleeps overnight 22:30-06:15.
-#   - Press Power ONCE (anytime): immediately exits dashboard and restores Kindle Home + status bar (NO reboot!).
-#   - Want a manual refresh? Press Power once to return Home, then tap "Weather Dashboard (Auto Loop)" at top of Library.
+# Verified fixes from PW4 5.18.1 logs:
+#   - Uses /dev/rtc1 (PW4 wake-enabled RTC; /dev/rtc0 is NOT enabled for wakeup events).
+#   - Uses touchScreenSaverTimeout=86400 instead of preventScreenSaver=1 so idle timeout never
+#     triggers while the physical Power button ALWAYS fires goingToScreenSaver immediately!
+#   - Isolates UI with blank webview + pillow disable + SIGSTOP awesome (KOReader pattern).
+#   - Single Power press (or PC USB) exits immediately and restores awesome + pillow + statusbar + Home.
 
 set -u
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/var/local/kmc/bin:/mnt/us/libkh/bin:${PATH:-}"
@@ -41,7 +43,10 @@ MODE="${MODE:-deepsleep}"
 
 enter_dashboard_ui() {
   log "Isolating UI (webview + disable pillow + pause awesome)..."
-  lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+  # Keep preventScreenSaver=0 so physical Power button ALWAYS triggers goingToScreenSaver,
+  # while pushing idle screensaver timeout out to 24h (86400s).
+  lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
+  lipc-set-prop -i com.lab126.powerd touchScreenSaverTimeout 86400 >/dev/null 2>&1 || true
   lipc-set-prop -i com.lab126.powerd flIntensity 0 >/dev/null 2>&1 || true
 
   # Park Kindle Home behind an empty static webview so Home/Store never receives taps
@@ -77,7 +82,8 @@ exit_dashboard_ui() {
   sleep 1
   lipc-set-prop com.lab126.pillow interrogatePillow '{"pillowId": "default_status_bar", "function": "nativeBridge.showMe();"}' >/dev/null 2>&1 || true
 
-  # Restore normal power/Wi-Fi and wake out of screensaver if Power press triggered one
+  # Restore normal power/Wi-Fi and wake out of screensaver triggered by Power press
+  lipc-set-prop -i com.lab126.powerd touchScreenSaverTimeout 600 >/dev/null 2>&1 || true
   lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1 || true
   lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
@@ -199,6 +205,17 @@ compute_sleep_seconds() {
   fi
 }
 
+find_wake_rtc() {
+  # PW4 uses /dev/rtc1 for wakeup events (/dev/rtc0 is NOT enabled for wakeup)
+  for r in rtc1 rtc0; do
+    if [ -e "/dev/${r}" ] && [ -e "/sys/class/rtc/${r}/wakealarm" ]; then
+      echo "/dev/${r}"
+      return
+    fi
+  done
+  echo ""
+}
+
 # Sleep while watching for ANY single Power press or PC USB connection -> immediate exit to Home (return 1)
 sleep_with_exit_watch() {
   SECS="$1"
@@ -237,13 +254,14 @@ sleep_with_exit_watch() {
 # Returns 0 to continue loop, 1 to exit immediately to Kindle Home
 suspend_for() {
   SECS="$1"
-  if [ "$MODE" = "deepsleep" ] && command -v rtcwake >/dev/null 2>&1; then
+  RTC_DEV="$(find_wake_rtc)"
+  if [ "$MODE" = "deepsleep" ] && command -v rtcwake >/dev/null 2>&1 && [ -n "$RTC_DEV" ]; then
     disable_wifi
     sync
     sleep 3
-    log "Entering hardware deep sleep via rtcwake for ${SECS}s"
+    log "Entering hardware deep sleep via rtcwake -d ${RTC_DEV} for ${SECS}s"
     BEFORE="$(date +%s)"
-    rtcwake -m mem -s "$SECS" >> "$LOG_FILE" 2>&1 || true
+    rtcwake -d "$RTC_DEV" -m mem -s "$SECS" >> "$LOG_FILE" 2>&1 || true
     AFTER="$(date +%s)"
     ELAPSED=$((AFTER - BEFORE))
     log "Woke up after ${ELAPSED}s (target=${SECS}s)"
@@ -266,7 +284,7 @@ suspend_for() {
     sleep 3
     return 0
   else
-    log "Sleeping ${SECS}s (mode=${MODE})"
+    log "Sleeping ${SECS}s (mode=${MODE}, rtc=${RTC_DEV:-none})"
     sleep_with_exit_watch "$SECS"
     return $?
   fi
@@ -297,7 +315,7 @@ case "${1:-once}" in
     echo $$ > "$PID_FILE"
     trap exit_dashboard_ui EXIT INT TERM
 
-    log "Starting dashboard loop v1.0.8 (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
+    log "Starting dashboard loop v1.0.9 (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
     enter_dashboard_ui
 
     while [ ! -f "$STOP_FILE" ]; do
