@@ -105,4 +105,18 @@ cat <<EOF > "$OUT_DIR/kpm.json"
 }
 EOF
 
-echo "Built KPM repo: $OUT_DIR/kpm.json + $OUT_DIR/kpm/$PKG_FILE"
+cat <<EOF > "$OUT_DIR/i.sh"
+#!/bin/sh
+set -e
+BASE="${BASE_URL}"
+TMP="/tmp/kdash_install.kpkg"
+curl -fsSL "\${BASE}/kpm/${PKG_FILE}" -o "\$TMP"
+DIR="/tmp/kdash_pkg"
+rm -rf "\$DIR" && mkdir -p "\$DIR"
+tar -xzf "\$TMP" -C "\$DIR"
+(cd "\$DIR" && sh ./install.sh)
+rm -rf "\$DIR" "\$TMP"
+sh /mnt/us/dashboard/dashboard.sh once
+EOF
+
+echo "Built KPM repo: $OUT_DIR/kpm.json + $OUT_DIR/kpm/$PKG_FILE + $OUT_DIR/i.sh"
