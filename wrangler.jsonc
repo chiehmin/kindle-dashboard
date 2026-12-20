@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kindle-dashboard",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-20",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "CITY_NAME": "新北市",
+    "LATITUDE": "25.0120",
+    "LONGITUDE": "121.4657",
+    "TIMEZONE": "Asia/Taipei"
+  }
+}
