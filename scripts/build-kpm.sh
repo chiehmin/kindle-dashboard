@@ -3,7 +3,7 @@ set -eu
 
 OUT_DIR="${OUT_DIR:-dist}"
 BASE_URL="${KPM_BASE_URL:-https://cmwang.dev/kindle-dashboard}"
-PKG_VER="1.0.0"
+PKG_VER="1.0.1"
 PKG_FILE="weather_${PKG_VER}_kindleany.kpkg"
 
 STAGE="$(mktemp -d)"
@@ -16,7 +16,7 @@ cat <<'EOF' > "$STAGE/manifest.json"
   "name": "Weather Dashboard",
   "author": "chiehmin",
   "description": "1072x1448 Taiwan Weather & AQI E-Ink Dashboard",
-  "version": [1, 0, 0],
+  "version": [1, 0, 1],
   "dependencies": [],
   "supported_platforms": null
 }
@@ -95,7 +95,7 @@ cat <<EOF > "$OUT_DIR/kpm.json"
       "artifacts": [
         {
           "url": "${BASE_URL}/kpm/${PKG_FILE}",
-          "version": [1, 0, 0],
+          "version": [1, 0, 1],
           "dependencies": [],
           "supported_platforms": null
         }
@@ -116,7 +116,8 @@ rm -rf "\$DIR" && mkdir -p "\$DIR"
 tar -xzf "\$TMP" -C "\$DIR"
 (cd "\$DIR" && sh ./install.sh)
 rm -rf "\$DIR" "\$TMP"
-sh /mnt/us/dashboard/dashboard.sh once
+echo ""
+echo "Updated to v${PKG_VER}! Type 'exit' then tap Weather Dashboard in Library."
 EOF
 
 echo "Built KPM repo: $OUT_DIR/kpm.json + $OUT_DIR/kpm/$PKG_FILE + $OUT_DIR/i.sh"

@@ -142,12 +142,15 @@ compute_sleep_seconds() {
 cleanup() {
   log "Exiting dashboard mode"
   rm -f "$PID_FILE"
+  start statusbar >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1 || true
+  /usr/bin/xrefresh -d :0.0 >/dev/null 2>&1 || true
 }
 
 case "${1:-once}" in
   once|--once)
+    stop statusbar >/dev/null 2>&1 || true
     lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
     lipc-set-prop com.lab126.powerd flIntensity 0 >/dev/null 2>&1 || true
     render_once
@@ -171,6 +174,7 @@ case "${1:-once}" in
     trap cleanup EXIT INT TERM
 
     log "Starting dashboard loop (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
+    stop statusbar >/dev/null 2>&1 || true
     lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
     lipc-set-prop com.lab126.powerd flIntensity 0 >/dev/null 2>&1 || true
 
