@@ -1,17 +1,11 @@
 #!/bin/sh
-# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.0.7)
+# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.0.8)
 # Location on Kindle: /mnt/us/dashboard/dashboard.sh
 #
-# UI isolation (KOReader 2026 pattern on FW >= 5.12.4):
-#   1. Parks Kindle Home behind blank static webview (zero Store/Library buttons).
-#   2. Disables pillow (blocks top swipe-down Quick Actions drawer & statusbar).
-#   3. SIGSTOPs awesome WM (freezes all X11 window redraws without triggering pmond).
-#   4. On exit: SIGCONT awesome + re-enable pillow + return to booklet.home in <1s (NO reboot!).
-#
-# Controls while running:
-#   - Every 2h (RTC alarm): wakes automatically, fetches latest CWA PNG, redraws, sleeps.
-#   - Press Power once: wakes -> 4s prompt -> wait 4s to refresh weather immediately.
-#   - Press Power again within 4s (or plug into PC USB): returns to Kindle Home in <1s.
+# Dead-simple, 100% deterministic UX:
+#   - Leave untouched: wakes every 2h via hardware RTC, draws latest CWA PNG, sleeps overnight 22:30-06:15.
+#   - Press Power ONCE (anytime): immediately exits dashboard and restores Kindle Home + status bar (NO reboot!).
+#   - Want a manual refresh? Press Power once to return Home, then tap "Weather Dashboard (Auto Loop)" at top of Library.
 
 set -u
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/var/local/kmc/bin:/mnt/us/libkh/bin:${PATH:-}"
@@ -47,8 +41,8 @@ MODE="${MODE:-deepsleep}"
 
 enter_dashboard_ui() {
   log "Isolating UI (webview + disable pillow + pause awesome)..."
-  lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
-  lipc-set-prop com.lab126.powerd flIntensity 0 >/dev/null 2>&1 || true
+  lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+  lipc-set-prop -i com.lab126.powerd flIntensity 0 >/dev/null 2>&1 || true
 
   # Park Kindle Home behind an empty static webview so Home/Store never receives taps
   lipc-set-prop com.lab126.appmgrd start "app://com.lab126.webview/?url=about:blank" >/dev/null 2>&1 || true
@@ -61,8 +55,6 @@ enter_dashboard_ui() {
   sleep 1
 
   # Disable pillow (blocks swipe-down quick actions drawer, statusbar & clock redraws)
-  # Do NOT stop the statusbar upstart job — KOReader only disables pillow + pauses awesome
-  # so the top bar layout geometry restores cleanly on exit.
   lipc-set-prop com.lab126.pillow disableEnablePillow disable >/dev/null 2>&1 || true
   sleep 1
 
@@ -71,19 +63,28 @@ enter_dashboard_ui() {
 }
 
 exit_dashboard_ui() {
-  log "Restoring Kindle UI (resume awesome + enable pillow + booklet.home)..."
+  log "Restoring Kindle Home + status bar..."
   rm -f "$PID_FILE"
+  killall lipc-wait-event 2>/dev/null || true
+
+  # Resume WM first so it handles subsequent pillow & appmgrd layout hints properly
   killall -CONT awesome >/dev/null 2>&1 || true
   sleep 1
+
+  # Re-enable pillow & status bar BEFORE launching booklet.home
   lipc-set-prop com.lab126.pillow disableEnablePillow enable >/dev/null 2>&1 || true
   start statusbar >/dev/null 2>&1 || true
   sleep 1
   lipc-set-prop com.lab126.pillow interrogatePillow '{"pillowId": "default_status_bar", "function": "nativeBridge.showMe();"}' >/dev/null 2>&1 || true
-  lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
-  lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+
+  # Restore normal power/Wi-Fi and wake out of screensaver if Power press triggered one
+  lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
   lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1 || true
+  lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+  sleep 1
   lipc-set-prop com.lab126.appmgrd start "app://com.lab126.booklet.home" >/dev/null 2>&1 || true
   sleep 1
+  lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
   /usr/bin/xrefresh -d :0.0 >/dev/null 2>&1 || true
 }
 
@@ -198,101 +199,45 @@ compute_sleep_seconds() {
   fi
 }
 
-# Wait 5s on manual wake: press Power again (goingToScreenSaver OR outOfScreenSaver!) or plug USB => return 0 (exit to Home); otherwise return 1 (refresh now)
-check_exit_gesture() {
-  EVT_FLAG="/tmp/kdash_exit_evt"
-  rm -f "$EVT_FLAG"
-
-  # Let the 1st Power press event finish settling before listening for the 2nd press
-  sleep 1
-  "$FBINK" -y -2 -m -p -h "Power again = Home | Wait 5s = Refresh" >/dev/null 2>&1 || true
-
-  (
-    lipc-wait-event -m com.lab126.powerd "*" 2>/dev/null | while read -r line; do
-      log "powerd event during prompt: $line"
-      case "$line" in
-        goingToScreenSaver*|outOfScreenSaver*|suspending*|usbConfigured*)
-          touch "$EVT_FLAG"
-          break
-          ;;
-      esac
-    done
-  ) &
-  WATCH_PID=$!
-
-  i=0
-  while [ "$i" -lt 5 ]; do
-    if [ -f "$EVT_FLAG" ] || [ -f "$STOP_FILE" ]; then
-      break
-    fi
-    sleep 1
-    i=$((i + 1))
-  done
-
-  kill "$WATCH_PID" 2>/dev/null || true
-  killall lipc-wait-event 2>/dev/null || true
-
-  if [ -f "$EVT_FLAG" ] || [ -f "$STOP_FILE" ]; then
-    rm -f "$EVT_FLAG"
-    return 0
-  fi
-
-  # Make sure device is out of screensaver before refreshing
-  lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
-  return 1
-}
-
-# Interruptible sleep when USB power prevents hardware mem suspend
-sleep_with_power_watch() {
+# Sleep while watching for ANY single Power press or PC USB connection -> immediate exit to Home (return 1)
+sleep_with_exit_watch() {
   SECS="$1"
-  EVT_FLAG="/tmp/kdash_exit_evt"
-  USB_FLAG="/tmp/kdash_usb_evt"
-  rm -f "$EVT_FLAG" "$USB_FLAG"
+  EXIT_FLAG="/tmp/kdash_exit_now"
+  rm -f "$EXIT_FLAG"
   (
     lipc-wait-event -m com.lab126.powerd "*" 2>/dev/null | while read -r line; do
       case "$line" in
-        usbConfigured*)
-          touch "$USB_FLAG"
-          break
-          ;;
-        goingToScreenSaver*|outOfScreenSaver*)
-          touch "$EVT_FLAG"
+        goingToScreenSaver*|outOfScreenSaver*|usbConfigured*)
+          log "Exit trigger received: $line"
+          touch "$EXIT_FLAG"
           break
           ;;
       esac
     done
   ) &
   WATCH_PID=$!
+
   WAITED=0
   while [ "$WAITED" -lt "$SECS" ]; do
-    if [ -f "$USB_FLAG" ] || [ -f "$STOP_FILE" ]; then
+    if [ -f "$EXIT_FLAG" ] || [ -f "$STOP_FILE" ]; then
       kill "$WATCH_PID" 2>/dev/null || true
       killall lipc-wait-event 2>/dev/null || true
-      rm -f "$USB_FLAG" "$EVT_FLAG"
+      rm -f "$EXIT_FLAG"
       return 1
     fi
-    if [ -f "$EVT_FLAG" ]; then
-      kill "$WATCH_PID" 2>/dev/null || true
-      killall lipc-wait-event 2>/dev/null || true
-      rm -f "$EVT_FLAG"
-      if check_exit_gesture; then
-        return 1
-      fi
-      return 0
-    fi
-    sleep 2
-    WAITED=$((WAITED + 2))
+    sleep 1
+    WAITED=$((WAITED + 1))
   done
+
   kill "$WATCH_PID" 2>/dev/null || true
   killall lipc-wait-event 2>/dev/null || true
   return 0
 }
 
-# Returns 0 to continue loop, 1 to exit to Kindle Home
+# Returns 0 to continue loop, 1 to exit immediately to Kindle Home
 suspend_for() {
   SECS="$1"
   if [ "$MODE" = "deepsleep" ] && command -v rtcwake >/dev/null 2>&1; then
-    # Turning Wi-Fi off releases the wlan_wake kernel wakelock so rtcwake -m mem succeeds
     disable_wifi
     sync
     sleep 3
@@ -303,29 +248,26 @@ suspend_for() {
     ELAPSED=$((AFTER - BEFORE))
     log "Woke up after ${ELAPSED}s (target=${SECS}s)"
 
-    # USB power blocked mem suspend (<5s) -> interruptible sleep with Power/USB watch
+    # USB power blocked mem suspend (<5s) -> wait with single-press Power / USB exit watch
     if [ "$ELAPSED" -lt 5 ]; then
-      log "Suspend blocked (likely USB power); sleeping ${SECS}s with Power-button watch"
-      sleep_with_power_watch "$SECS"
+      log "Suspend blocked (likely USB power); sleeping ${SECS}s (Power once = Home)"
+      sleep_with_exit_watch "$SECS"
       return $?
     fi
 
-    # Woke up early (manual Power press or USB plug-in) vs scheduled RTC alarm
+    # Woke up early (user pressed Power once or plugged USB) -> exit straight to Kindle Home!
     if [ "$ELAPSED" -lt $((SECS - 15)) ]; then
-      log "Manual wake detected (${ELAPSED}s < ${SECS}s)"
-      if check_exit_gesture; then
-        log "Exit gesture confirmed -> returning to Kindle Home"
-        return 1
-      fi
-      log "No second press -> performing manual refresh"
-      return 0
+      log "Early wake (${ELAPSED}s < ${SECS}s) -> exiting to Kindle Home"
+      sleep 1
+      return 1
     fi
 
+    # Scheduled RTC alarm fired on time -> continue loop & refresh!
     sleep 3
     return 0
   else
     log "Sleeping ${SECS}s (mode=${MODE})"
-    sleep_with_power_watch "$SECS"
+    sleep_with_exit_watch "$SECS"
     return $?
   fi
 }
@@ -335,13 +277,7 @@ case "${1:-once}" in
     trap exit_dashboard_ui EXIT INT TERM
     enter_dashboard_ui
     render_once || true
-    lipc-wait-event -m com.lab126.powerd "*" 2>/dev/null | while read -r line; do
-      case "$line" in
-        goingToScreenSaver*|outOfScreenSaver*|usbConfigured*)
-          break
-          ;;
-      esac
-    done
+    sleep_with_exit_watch 86400
     ;;
 
   stop|--stop)
@@ -361,7 +297,7 @@ case "${1:-once}" in
     echo $$ > "$PID_FILE"
     trap exit_dashboard_ui EXIT INT TERM
 
-    log "Starting dashboard loop v1.0.7 (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
+    log "Starting dashboard loop v1.0.8 (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
     enter_dashboard_ui
 
     while [ ! -f "$STOP_FILE" ]; do
