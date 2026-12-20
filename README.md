@@ -28,6 +28,13 @@ npm run build:static
 
 ## Install on Jailbroken Kindle Paperwhite 4 (`hdnext` / `KPM`)
 
+### Option A — Over-the-Air via KPM (No Computer / No USB Needed!)
+Type these commands in your Kindle home screen search bar (while connected to Wi-Fi):
+1. `;kpm add-repo https://cmwang.dev/kindle-dashboard/kpm.json`
+2. `;kpm install weather`
+3. `;kpm launch weather` (or tap **Weather Dashboard** in your Kindle Library!)
+
+### Option B — Manual USB Copy
 1. Copy `kindle/dashboard.sh` and `kindle/config.env.example` (renamed to `config.env`) into `/Volumes/Kindle/dashboard/`.
 2. Copy `kindle/WeatherRefreshOnce.sh`, `kindle/WeatherDashboardAuto.sh`, and `kindle/StopWeatherDashboard.sh` into `/Volumes/Kindle/documents/`.
 3. Safely eject Kindle and tap **Weather Dashboard (Refresh Once)** in the Kindle library to test!

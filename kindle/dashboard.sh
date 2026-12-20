@@ -3,6 +3,7 @@
 # Location on Kindle: /mnt/us/dashboard/dashboard.sh
 
 set -u
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/var/local/kmc/bin:/mnt/us/libkh/bin:${PATH:-}"
 
 DASH_DIR="/mnt/us/dashboard"
 CFG_FILE="${DASH_DIR}/config.env"
