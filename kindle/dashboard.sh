@@ -30,9 +30,9 @@ fi
 # shellcheck disable=SC1090
 . "$CFG_FILE"
 
-REFRESH_INTERVAL="${REFRESH_INTERVAL:-1800}"
-NIGHT_START="${NIGHT_START:-2330}"
-NIGHT_END="${NIGHT_END:-0630}"
+REFRESH_INTERVAL="${REFRESH_INTERVAL:-7200}"
+NIGHT_START="${NIGHT_START:-2230}"
+NIGHT_END="${NIGHT_END:-0615}"
 MODE="${MODE:-deepsleep}"
 
 stop_kindle_ui() {
@@ -73,10 +73,11 @@ get_battery() {
 
 ensure_wifi() {
   lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1 || true
+  lipc-set-prop com.lab126.wifid enable 1 >/dev/null 2>&1 || true
+  lipc-set-prop com.lab126.cmd ensureConnection "" >/dev/null 2>&1 || true
   i=0
-  while [ "$i" -lt 30 ]; do
+  while [ "$i" -lt 45 ]; do
     if ip route 2>/dev/null | grep -q '^default'; then
-      # Give DNS / DHCP a brief moment to settle after wake
       sleep 2
       return 0
     fi
@@ -177,20 +178,12 @@ find_wake_rtc() {
 
 suspend_for() {
   SECS="$1"
-  RTC_NAME="$(find_wake_rtc)"
-  if [ "$MODE" = "deepsleep" ] && [ -n "$RTC_NAME" ]; then
-    disable_wifi
+  if [ "$MODE" = "deepsleep" ] && command -v rtcwake >/dev/null 2>&1; then
     sync
-    sleep 3
-    log "Entering hardware deep sleep via /dev/${RTC_NAME} for ${SECS}s"
+    sleep 2
+    log "Entering hardware deep sleep via rtcwake for ${SECS}s"
     BEFORE="$(date +%s)"
-    if command -v rtcwake >/dev/null 2>&1; then
-      rtcwake -d "/dev/${RTC_NAME}" -m no -s "$SECS" >/dev/null 2>&1 || true
-    else
-      echo 0 > "/sys/class/rtc/${RTC_NAME}/wakealarm" 2>/dev/null || true
-      echo $((BEFORE + SECS)) > "/sys/class/rtc/${RTC_NAME}/wakealarm" 2>/dev/null || true
-    fi
-    echo mem > /sys/power/state 2>/dev/null || true
+    rtcwake -m mem -s "$SECS" >/dev/null 2>&1 || true
     AFTER="$(date +%s)"
     ELAPSED=$((AFTER - BEFORE))
     log "Woke up after ${ELAPSED}s"
