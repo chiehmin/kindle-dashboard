@@ -3,8 +3,14 @@ set -eu
 
 OUT_DIR="${OUT_DIR:-dist}"
 BASE_URL="${KPM_BASE_URL:-https://cmwang.dev/kindle-dashboard}"
-PKG_VER="1.1.0"
+PKG_VER="1.2.0"
 PKG_FILE="weather_${PKG_VER}_kindleany.kpkg"
+
+DASH_VER="$(sed -n 's/^CURRENT_VER="\([^"]*\)"/\1/p' kindle/dashboard.sh | head -n 1)"
+if [ "$DASH_VER" != "$PKG_VER" ]; then
+  echo "ERROR: kindle/dashboard.sh CURRENT_VER (${DASH_VER}) != build-kpm.sh PKG_VER (${PKG_VER})" >&2
+  exit 1
+fi
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -16,7 +22,7 @@ cat <<'EOF' > "$STAGE/manifest.json"
   "name": "Weather Dashboard",
   "author": "chiehmin",
   "description": "1072x1448 / 1448x1072 Taiwan Weather & AQI E-Ink Dashboard",
-  "version": [1, 1, 0],
+  "version": [1, 2, 0],
   "dependencies": [],
   "supported_platforms": null
 }
@@ -99,7 +105,7 @@ cat <<EOF > "$OUT_DIR/kpm.json"
       "artifacts": [
         {
           "url": "${BASE_URL}/kpm/${PKG_FILE}",
-          "version": [1, 1, 0],
+          "version": [1, 2, 0],
           "dependencies": [],
           "supported_platforms": null
         }
@@ -124,4 +130,6 @@ echo ""
 echo "Updated to v${PKG_VER}! Type 'exit' then tap Weather Dashboard in Library."
 EOF
 
-echo "Built KPM repo: $OUT_DIR/kpm.json + $OUT_DIR/kpm/$PKG_FILE + $OUT_DIR/i.sh"
+printf '%s\n' "$PKG_VER" > "$OUT_DIR/version.txt"
+
+echo "Built KPM repo: $OUT_DIR/version.txt + $OUT_DIR/kpm.json + $OUT_DIR/kpm/$PKG_FILE + $OUT_DIR/i.sh"

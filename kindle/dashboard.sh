@@ -1,5 +1,5 @@
 #!/bin/sh
-# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.1.0)
+# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.2.0)
 # Location on Kindle: /mnt/us/dashboard/dashboard.sh
 #
 # Verified fixes from PW4 5.18.1 logs:
@@ -8,9 +8,13 @@
 #     triggers while the physical Power button ALWAYS fires goingToScreenSaver immediately!
 #   - Isolates UI with blank webview + pillow disable + SIGSTOP awesome (KOReader pattern).
 #   - Single Power press (or PC USB) exits immediately and restores awesome + pillow + statusbar + Home.
+#   - Safe atomic OTA self-update on each wake cycle (checks version.txt, verifies tar + sh -n, hot-reexecs).
 
 set -u
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/var/local/kmc/bin:/mnt/us/libkh/bin:${PATH:-}"
+
+CURRENT_VER="1.2.0"
+ORIG_CMD="${1:-once}"
 
 DASH_DIR="/mnt/us/dashboard"
 CFG_FILE="${DASH_DIR}/config.env"
@@ -41,6 +45,8 @@ NIGHT_START="${NIGHT_START:-2230}"
 NIGHT_END="${NIGHT_END:-0615}"
 MODE="${MODE:-deepsleep}"
 ORIENTATION="${ORIENTATION:-portrait}"
+AUTO_UPDATE="${AUTO_UPDATE:-1}"
+UPDATE_BASE_URL="${UPDATE_BASE_URL:-https://cmwang.dev/kindle-dashboard}"
 
 enter_dashboard_ui() {
   log "Isolating UI (webview + disable pillow + pause awesome)..."
@@ -184,6 +190,57 @@ draw_image() {
   "$FBINK" -c -f -g "file=${IMG_FILE},w=1072,h=1448" >/dev/null 2>&1
 }
 
+check_self_update() {
+  [ "$AUTO_UPDATE" = "1" ] || return 0
+  [ "${KDASH_OTA_TRIED:-0}" = "1" ] && return 0
+
+  TS="$(date +%s)"
+  REMOTE_VER="$(curl -fsSL --connect-timeout 8 --max-time 10 "${UPDATE_BASE_URL}/version.txt?t=${TS}" 2>/dev/null | tr -d '\r\n ' || true)"
+  if ! printf '%s\n' "$REMOTE_VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    return 0
+  fi
+
+  if [ "$REMOTE_VER" = "$CURRENT_VER" ]; then
+    return 0
+  fi
+
+  log "OTA update available: v${CURRENT_VER} -> v${REMOTE_VER}; downloading..."
+  OTA_PKG="/tmp/kdash_ota.kpkg"
+  OTA_DIR="/tmp/kdash_ota_stage"
+  rm -rf "$OTA_PKG" "$OTA_DIR"
+  mkdir -p "$OTA_DIR"
+
+  if ! curl -fsSL --connect-timeout 10 --max-time 25 "${UPDATE_BASE_URL}/kpm/weather_${REMOTE_VER}_kindleany.kpkg?t=${TS}" -o "$OTA_PKG"; then
+    log "OTA WARN: download failed for v${REMOTE_VER}; staying on v${CURRENT_VER}"
+    rm -rf "$OTA_PKG" "$OTA_DIR"
+    return 0
+  fi
+
+  if ! tar -xzf "$OTA_PKG" -C "$OTA_DIR" 2>/dev/null || [ ! -s "${OTA_DIR}/dashboard.sh" ] || [ ! -s "${OTA_DIR}/install.sh" ]; then
+    log "OTA WARN: invalid kpkg archive for v${REMOTE_VER}; aborting update"
+    rm -rf "$OTA_PKG" "$OTA_DIR"
+    return 0
+  fi
+
+  # Syntax preflight BEFORE replacing live files (prevents bricking the loop)
+  if ! sh -n "${OTA_DIR}/dashboard.sh" 2>/dev/null || ! sh -n "${OTA_DIR}/install.sh" 2>/dev/null; then
+    log "OTA WARN: shell syntax check failed for v${REMOTE_VER}; aborting update"
+    rm -rf "$OTA_PKG" "$OTA_DIR"
+    return 0
+  fi
+
+  if (cd "$OTA_DIR" && sh ./install.sh >> "$LOG_FILE" 2>&1); then
+    rm -rf "$OTA_PKG" "$OTA_DIR"
+    log "OTA updated to v${REMOTE_VER}! Hot-relaunching (${ORIG_CMD})..."
+    trap - EXIT INT TERM
+    KDASH_UI_READY=1 KDASH_OTA_TRIED=1 exec sh "${DASH_DIR}/dashboard.sh" "$ORIG_CMD"
+  else
+    log "OTA WARN: install.sh failed for v${REMOTE_VER}; staying on v${CURRENT_VER}"
+    rm -rf "$OTA_PKG" "$OTA_DIR"
+    return 0
+  fi
+}
+
 render_once() {
   log "Waking Wi-Fi..."
   if ! ensure_wifi; then
@@ -191,16 +248,18 @@ render_once() {
     return 1
   fi
 
+  check_self_update
+
   URL="$(build_url)"
   log "Fetching dashboard PNG..."
   if curl -fsSL --connect-timeout 15 --max-time 30 "$URL" -o "${IMG_FILE}.new"; then
     mv "${IMG_FILE}.new" "$IMG_FILE"
     draw_image
-    log "Rendered OK (bat=$(get_battery)%)"
+    log "Rendered OK (v${CURRENT_VER}, orient=${ORIENTATION}, bat=$(get_battery)%)"
     return 0
   else
     rm -f "${IMG_FILE}.new"
-    log "ERROR: curl failed for $DASHBOARD_URL"
+    log "ERROR: curl failed for $URL"
     return 1
   fi
 }
@@ -319,7 +378,9 @@ case "${1:-once}" in
       *landscape*) ORIENTATION="landscape" ;;
     esac
     trap exit_dashboard_ui EXIT INT TERM
-    enter_dashboard_ui
+    if [ "${KDASH_UI_READY:-0}" != "1" ]; then
+      enter_dashboard_ui
+    fi
     render_once || true
     sleep_with_exit_watch 86400
     ;;
@@ -328,7 +389,7 @@ case "${1:-once}" in
     touch "$STOP_FILE"
     if [ -f "$PID_FILE" ]; then
       OLD_PID="$(cat "$PID_FILE")"
-      kill "$OLD_PID" 2>/dev/null || true
+      [ "$OLD_PID" != "$$" ] && kill "$OLD_PID" 2>/dev/null || true
     fi
     exit_dashboard_ui
     ;;
@@ -338,17 +399,23 @@ case "${1:-once}" in
       *landscape*) ORIENTATION="landscape" ;;
     esac
     rm -f "$STOP_FILE"
-    if [ -f "$PID_FILE" ]; then
-      kill "$(cat "$PID_FILE")" 2>/dev/null || true
+    if [ "${KDASH_UI_READY:-0}" != "1" ] && [ -f "$PID_FILE" ]; then
+      OLD_PID="$(cat "$PID_FILE")"
+      [ "$OLD_PID" != "$$" ] && kill "$OLD_PID" 2>/dev/null || true
     fi
     echo $$ > "$PID_FILE"
     trap exit_dashboard_ui EXIT INT TERM
 
-    log "Starting dashboard loop v1.1.0 (orient=${ORIENTATION}, mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
-    enter_dashboard_ui
+    if [ "${KDASH_UI_READY:-0}" != "1" ]; then
+      log "Starting dashboard loop v${CURRENT_VER} (orient=${ORIENTATION}, mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
+      enter_dashboard_ui
+    else
+      log "Resumed dashboard loop v${CURRENT_VER} after OTA (orient=${ORIENTATION})"
+    fi
 
     while [ ! -f "$STOP_FILE" ]; do
       render_once || true
+      KDASH_OTA_TRIED=0
       SLEEP_SECS="$(compute_sleep_seconds)"
       if ! suspend_for "$SLEEP_SECS"; then
         break
