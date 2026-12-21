@@ -5,8 +5,8 @@ on:
     branches: ["main"]
   workflow_dispatch:
   schedule:
-    # Every 2 hours during Taiwan daytime (06:00-22:00 UTC+8 = 00,02,04,06,08,10,12,14,22 UTC)
-    - cron: "0 0,2,4,6,8,10,12,14,22 * * *"
+    # Off-peak minute (:17) every 2h during Taiwan daytime (06:17-22:17 UTC+8) to avoid GitHub :00 queue drops
+    - cron: "17 0,2,4,6,8,10,12,14,22 * * *"
 
 permissions:
   contents: read

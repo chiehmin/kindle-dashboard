@@ -1,5 +1,5 @@
 #!/bin/sh
-# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.0.9)
+# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.1.0)
 # Location on Kindle: /mnt/us/dashboard/dashboard.sh
 #
 # Verified fixes from PW4 5.18.1 logs:
@@ -40,6 +40,7 @@ REFRESH_INTERVAL="${REFRESH_INTERVAL:-7200}"
 NIGHT_START="${NIGHT_START:-2230}"
 NIGHT_END="${NIGHT_END:-0615}"
 MODE="${MODE:-deepsleep}"
+ORIENTATION="${ORIENTATION:-portrait}"
 
 enter_dashboard_ui() {
   log "Isolating UI (webview + disable pillow + pause awesome)..."
@@ -134,12 +135,34 @@ disable_wifi() {
 build_url() {
   BAT="$(get_battery)"
   TS="$(date +%s)"
+  BASE_URL="$DASHBOARD_URL"
+  if [ "$ORIENTATION" = "landscape" ]; then
+    if [ -n "${DASHBOARD_LANDSCAPE_URL:-}" ]; then
+      BASE_URL="$DASHBOARD_LANDSCAPE_URL"
+    else
+      case "$DASHBOARD_URL" in
+        */dashboard.png)
+          BASE_URL="${DASHBOARD_URL%/dashboard.png}/dashboard-landscape-kindle.png"
+          ;;
+        *)
+          BASE_URL="$DASHBOARD_URL"
+          ;;
+      esac
+    fi
+  fi
+
   SEP="?"
-  case "$DASHBOARD_URL" in
+  case "$BASE_URL" in
     *\?*) SEP="&" ;;
   esac
-  URL="${DASHBOARD_URL}${SEP}t=${TS}"
+  URL="${BASE_URL}${SEP}t=${TS}"
   SEP="&"
+  if [ "$ORIENTATION" = "landscape" ]; then
+    case "$BASE_URL" in
+      *dashboard-landscape-kindle.png*) ;;
+      *) URL="${URL}${SEP}orientation=landscape&rotate=1" ;;
+    esac
+  fi
   if [ -n "$BAT" ]; then
     URL="${URL}${SEP}bat=${BAT}"
   fi
@@ -291,7 +314,10 @@ suspend_for() {
 }
 
 case "${1:-once}" in
-  once|--once)
+  once|--once|once-landscape|--once-landscape)
+    case "${1:-once}" in
+      *landscape*) ORIENTATION="landscape" ;;
+    esac
     trap exit_dashboard_ui EXIT INT TERM
     enter_dashboard_ui
     render_once || true
@@ -307,7 +333,10 @@ case "${1:-once}" in
     exit_dashboard_ui
     ;;
 
-  loop|--loop)
+  loop|--loop|loop-landscape|--loop-landscape)
+    case "${1:-loop}" in
+      *landscape*) ORIENTATION="landscape" ;;
+    esac
     rm -f "$STOP_FILE"
     if [ -f "$PID_FILE" ]; then
       kill "$(cat "$PID_FILE")" 2>/dev/null || true
@@ -315,7 +344,7 @@ case "${1:-once}" in
     echo $$ > "$PID_FILE"
     trap exit_dashboard_ui EXIT INT TERM
 
-    log "Starting dashboard loop v1.0.9 (mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
+    log "Starting dashboard loop v1.1.0 (orient=${ORIENTATION}, mode=${MODE}, interval=${REFRESH_INTERVAL}s)"
     enter_dashboard_ui
 
     while [ ! -f "$STOP_FILE" ]; do

@@ -3,7 +3,7 @@ set -eu
 
 OUT_DIR="${OUT_DIR:-dist}"
 BASE_URL="${KPM_BASE_URL:-https://cmwang.dev/kindle-dashboard}"
-PKG_VER="1.0.9"
+PKG_VER="1.1.0"
 PKG_FILE="weather_${PKG_VER}_kindleany.kpkg"
 
 STAGE="$(mktemp -d)"
@@ -15,8 +15,8 @@ cat <<'EOF' > "$STAGE/manifest.json"
   "id": "weather",
   "name": "Weather Dashboard",
   "author": "chiehmin",
-  "description": "1072x1448 Taiwan Weather & AQI E-Ink Dashboard",
-  "version": [1, 0, 9],
+  "description": "1072x1448 / 1448x1072 Taiwan Weather & AQI E-Ink Dashboard",
+  "version": [1, 1, 0],
   "dependencies": [],
   "supported_platforms": null
 }
@@ -26,6 +26,7 @@ cp kindle/dashboard.sh "$STAGE/dashboard.sh"
 cp kindle/config.env.example "$STAGE/config.env.default"
 cp kindle/WeatherRefreshOnce.sh "$STAGE/WeatherRefreshOnce.sh"
 cp kindle/WeatherDashboardAuto.sh "$STAGE/WeatherDashboardAuto.sh"
+cp kindle/WeatherDashboardLandscape.sh "$STAGE/WeatherDashboardLandscape.sh"
 cp kindle/StopWeatherDashboard.sh "$STAGE/StopWeatherDashboard.sh"
 
 cat <<'EOF' > "$STAGE/install.sh"
@@ -42,8 +43,9 @@ fi
 
 cp -f ./WeatherRefreshOnce.sh /mnt/us/documents/WeatherRefreshOnce.sh
 cp -f ./WeatherDashboardAuto.sh /mnt/us/documents/WeatherDashboardAuto.sh
+cp -f ./WeatherDashboardLandscape.sh /mnt/us/documents/WeatherDashboardLandscape.sh
 cp -f ./StopWeatherDashboard.sh /mnt/us/documents/StopWeatherDashboard.sh
-chmod +x /mnt/us/documents/WeatherRefreshOnce.sh /mnt/us/documents/WeatherDashboardAuto.sh /mnt/us/documents/StopWeatherDashboard.sh
+chmod +x /mnt/us/documents/WeatherRefreshOnce.sh /mnt/us/documents/WeatherDashboardAuto.sh /mnt/us/documents/WeatherDashboardLandscape.sh /mnt/us/documents/StopWeatherDashboard.sh
 
 echo "Weather Dashboard installed! Run ';kpm launch weather' or open it from Library."
 EOF
@@ -59,6 +61,7 @@ if [ "${1:-}" != "upgrade" ]; then
   sh /mnt/us/dashboard/dashboard.sh stop 2>/dev/null || true
   rm -f /mnt/us/documents/WeatherRefreshOnce.sh
   rm -f /mnt/us/documents/WeatherDashboardAuto.sh
+  rm -f /mnt/us/documents/WeatherDashboardLandscape.sh
   rm -f /mnt/us/documents/StopWeatherDashboard.sh
 fi
 EOF
@@ -78,6 +81,7 @@ ABS_OUT="$(cd "$OUT_DIR" && pwd)"
     config.env.default \
     WeatherRefreshOnce.sh \
     WeatherDashboardAuto.sh \
+    WeatherDashboardLandscape.sh \
     StopWeatherDashboard.sh
 )
 
@@ -91,11 +95,11 @@ cat <<EOF > "$OUT_DIR/kpm.json"
     "weather": {
       "name": "Weather Dashboard",
       "author": "chiehmin",
-      "description": "1072x1448 Taiwan Weather & AQI E-Ink Dashboard",
+      "description": "1072x1448 / 1448x1072 Taiwan Weather & AQI E-Ink Dashboard",
       "artifacts": [
         {
           "url": "${BASE_URL}/kpm/${PKG_FILE}",
-          "version": [1, 0, 9],
+          "version": [1, 1, 0],
           "dependencies": [],
           "supported_platforms": null
         }

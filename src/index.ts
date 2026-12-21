@@ -1,7 +1,12 @@
 import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import resvgWasm from "@resvg/resvg-wasm/index_bg.wasm";
 import { loadDynamicFonts } from "./fonts";
-import { CANVAS_WIDTH, renderDashboardSvg } from "./layout";
+import {
+  CANVAS_WIDTH,
+  LANDSCAPE_WIDTH,
+  renderDashboardSvg,
+  renderLandscapeDashboardSvg,
+} from "./layout";
 import { fetchWeatherDashboard } from "./weather";
 
 let wasmInitPromise: Promise<void> | null = null;
@@ -73,12 +78,14 @@ export default {
 
     const cfg = parseQueryConfig(url, env);
     const isSvg = url.pathname === "/preview.svg";
+    const isLandscape = url.searchParams.get("orientation") === "landscape";
+    const rotateForKindle = url.searchParams.get("rotate") === "1";
 
     // Edge-cache PNG responses for 10 minutes unless ?nocache=1 is passed
     const useCache = !isSvg && url.searchParams.get("nocache") !== "1";
     const cache = caches.default;
     const cacheKey = new Request(
-      `https://kindle-dashboard-cache.internal/v1/dashboard.png?city=${encodeURIComponent(cfg.city)}&lat=${cfg.latitude.toFixed(4)}&lon=${cfg.longitude.toFixed(4)}&bat=${cfg.batteryPercent ?? ""}`
+      `https://kindle-dashboard-cache.internal/v2/dashboard.png?city=${encodeURIComponent(cfg.city)}&lat=${cfg.latitude.toFixed(4)}&lon=${cfg.longitude.toFixed(4)}&bat=${cfg.batteryPercent ?? ""}&o=${isLandscape ? "l" : "p"}&r=${rotateForKindle ? "1" : "0"}`
     );
 
     if (useCache) {
@@ -96,7 +103,12 @@ export default {
         longitude: cfg.longitude,
         timeZone: cfg.timeZone,
       });
-      const svg = renderDashboardSvg(weatherData, { batteryPercent: cfg.batteryPercent });
+      const svg = isLandscape
+        ? renderLandscapeDashboardSvg(weatherData, {
+            batteryPercent: cfg.batteryPercent,
+            rotateForKindle,
+          })
+        : renderDashboardSvg(weatherData, { batteryPercent: cfg.batteryPercent });
 
       if (isSvg) {
         return new Response(svg, {
@@ -109,8 +121,9 @@ export default {
 
       const [fontBuffers] = await Promise.all([loadDynamicFonts(svg), ensureWasmInitialized()]);
 
+      const renderWidth = isLandscape && !rotateForKindle ? LANDSCAPE_WIDTH : CANVAS_WIDTH;
       const resvg = new Resvg(svg, {
-        fitTo: { mode: "width", value: CANVAS_WIDTH },
+        fitTo: { mode: "width", value: renderWidth },
         font: {
           fontBuffers,
           loadSystemFonts: false,
