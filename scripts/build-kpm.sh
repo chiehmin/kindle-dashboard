@@ -3,7 +3,7 @@ set -eu
 
 OUT_DIR="${OUT_DIR:-dist}"
 BASE_URL="${KPM_BASE_URL:-https://cmwang.dev/kindle-dashboard}"
-PKG_VER="1.2.0"
+PKG_VER="1.3.0"
 PKG_FILE="weather_${PKG_VER}_kindleany.kpkg"
 
 DASH_VER="$(sed -n 's/^CURRENT_VER="\([^"]*\)"/\1/p' kindle/dashboard.sh | head -n 1)"
@@ -22,7 +22,7 @@ cat <<'EOF' > "$STAGE/manifest.json"
   "name": "Weather Dashboard",
   "author": "chiehmin",
   "description": "1072x1448 / 1448x1072 Taiwan Weather & AQI E-Ink Dashboard",
-  "version": [1, 2, 0],
+  "version": [1, 3, 0],
   "dependencies": [],
   "supported_platforms": null
 }
@@ -105,7 +105,7 @@ cat <<EOF > "$OUT_DIR/kpm.json"
       "artifacts": [
         {
           "url": "${BASE_URL}/kpm/${PKG_FILE}",
-          "version": [1, 2, 0],
+          "version": [1, 3, 0],
           "dependencies": [],
           "supported_platforms": null
         }

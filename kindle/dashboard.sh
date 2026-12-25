@@ -1,5 +1,5 @@
 #!/bin/sh
-# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.2.0)
+# Kindle Paperwhite 4 (5.18.1 / hdnext) E-Ink Weather Dashboard Client (v1.3.0)
 # Location on Kindle: /mnt/us/dashboard/dashboard.sh
 #
 # Verified fixes from PW4 5.18.1 logs:
@@ -9,11 +9,12 @@
 #   - Isolates UI with blank webview + pillow disable + SIGSTOP awesome (KOReader pattern).
 #   - Single Power press (or PC USB) exits immediately and restores awesome + pillow + statusbar + Home.
 #   - Safe atomic OTA self-update on each wake cycle (checks version.txt, verifies tar + sh -n, hot-reexecs).
+#   - Real-time Cloudflare Worker primary renderer with static GitHub Pages fallback & 5-min error retry.
 
 set -u
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/var/local/kmc/bin:/mnt/us/libkh/bin:${PATH:-}"
 
-CURRENT_VER="1.2.0"
+CURRENT_VER="1.3.0"
 ORIG_CMD="${1:-once}"
 
 DASH_DIR="/mnt/us/dashboard"
@@ -40,7 +41,20 @@ fi
 # shellcheck disable=SC1090
 . "$CFG_FILE"
 
+WORKER_BASE_URL="https://kindle-dashboard.chiehmin18.workers.dev"
+FALLBACK_BASE_URL="https://cmwang.dev/kindle-dashboard"
+
+# Auto-upgrade legacy static GitHub Pages URL in existing config.env to real-time Cloudflare Worker
+if [ "${DISABLE_WORKER_MIGRATION:-0}" != "1" ]; then
+  case "${DASHBOARD_URL:-}" in
+    ""|http://cmwang.dev/kindle-dashboard/dashboard.png|https://cmwang.dev/kindle-dashboard/dashboard.png)
+      DASHBOARD_URL="${WORKER_BASE_URL}/dashboard.png"
+      ;;
+  esac
+fi
+
 REFRESH_INTERVAL="${REFRESH_INTERVAL:-7200}"
+RETRY_INTERVAL="${RETRY_INTERVAL:-300}"
 NIGHT_START="${NIGHT_START:-2230}"
 NIGHT_END="${NIGHT_END:-0615}"
 MODE="${MODE:-deepsleep}"
@@ -241,6 +255,15 @@ check_self_update() {
   fi
 }
 
+build_fallback_url() {
+  TS="$(date +%s)"
+  if [ "$ORIENTATION" = "landscape" ]; then
+    echo "${FALLBACK_BASE_URL}/dashboard-landscape-kindle.png?t=${TS}"
+  else
+    echo "${FALLBACK_BASE_URL}/dashboard.png?t=${TS}"
+  fi
+}
+
 render_once() {
   log "Waking Wi-Fi..."
   if ! ensure_wifi; then
@@ -251,15 +274,25 @@ render_once() {
   check_self_update
 
   URL="$(build_url)"
-  log "Fetching dashboard PNG..."
-  if curl -fsSL --connect-timeout 15 --max-time 30 "$URL" -o "${IMG_FILE}.new"; then
+  log "Fetching dashboard PNG (${URL%%?*})..."
+  if curl -fsSL --connect-timeout 15 --max-time 35 "$URL" -o "${IMG_FILE}.new" && [ -s "${IMG_FILE}.new" ]; then
     mv "${IMG_FILE}.new" "$IMG_FILE"
     draw_image
     log "Rendered OK (v${CURRENT_VER}, orient=${ORIENTATION}, bat=$(get_battery)%)"
     return 0
+  fi
+
+  rm -f "${IMG_FILE}.new"
+  log "WARN: primary fetch failed; trying static fallback..."
+  FB_URL="$(build_fallback_url)"
+  if curl -fsSL --connect-timeout 15 --max-time 30 "$FB_URL" -o "${IMG_FILE}.new" && [ -s "${IMG_FILE}.new" ]; then
+    mv "${IMG_FILE}.new" "$IMG_FILE"
+    draw_image
+    log "Rendered OK via fallback (v${CURRENT_VER}, orient=${ORIENTATION}, bat=$(get_battery)%)"
+    return 0
   else
     rm -f "${IMG_FILE}.new"
-    log "ERROR: curl failed for $URL"
+    log "ERROR: both primary and fallback curl failed"
     return 1
   fi
 }
@@ -413,10 +446,22 @@ case "${1:-once}" in
       log "Resumed dashboard loop v${CURRENT_VER} after OTA (orient=${ORIENTATION})"
     fi
 
+    FAIL_STREAK=0
     while [ ! -f "$STOP_FILE" ]; do
-      render_once || true
+      if render_once; then
+        FAIL_STREAK=0
+        SLEEP_SECS="$(compute_sleep_seconds)"
+      else
+        FAIL_STREAK=$((FAIL_STREAK + 1))
+        if [ "$FAIL_STREAK" -le 3 ]; then
+          SLEEP_SECS="$RETRY_INTERVAL"
+          log "Scheduling fast retry #${FAIL_STREAK} in ${SLEEP_SECS}s"
+        else
+          SLEEP_SECS="$(compute_sleep_seconds)"
+          log "Fast retry limit reached (${FAIL_STREAK}); sleeping normal ${SLEEP_SECS}s"
+        fi
+      fi
       KDASH_OTA_TRIED=0
-      SLEEP_SECS="$(compute_sleep_seconds)"
       if ! suspend_for "$SLEEP_SECS"; then
         break
       fi
